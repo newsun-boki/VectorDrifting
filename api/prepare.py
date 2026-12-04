@@ -4,11 +4,13 @@ from urllib.parse import urlsplit
 import json,gzip,time,uuid,logging
 from backend.prepare import prepare
 from backend.parameters import source_parameters
+from backend.simplify import cleanup
 
 MAX_BODY=4_000_000
 
 def compute(payload):
  if not isinstance(payload,dict):raise ValueError('Expected a JSON object.')
+ if payload.get('mode')=='simplify':return cleanup(payload.get('shapes'))
  if not isinstance(payload.get('svg'),str):raise ValueError('Choose a source SVG.')
  if len(payload['svg'].encode('utf-8'))>2_000_000:raise ValueError('Source SVG must be smaller than 2 MB.')
  if payload.get('mode')=='optimize':return {'id':uuid.uuid4().hex,**source_parameters(payload['svg'])}

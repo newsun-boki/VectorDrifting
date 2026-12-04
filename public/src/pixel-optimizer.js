@@ -1,5 +1,5 @@
 import {pathD,transform,centroid,polygonToCubic,rng,clamp} from './curve.js';
-export const shapeD=s=>s.contours.map(pathD).join('');
+export const shapeD=s=>s.contours.map(p=>s.polygonal?'M'+p.slice(0,2).join(',')+Array.from({length:(p.length-2)/6},(_,i)=>'L'+p.slice(i*6+6,i*6+8).join(',')).join('')+'Z':pathD(p)).join('');
 export function svgString(shapes){return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="white"/>'+shapes.map(s=>`<path d="${shapeD(s)}" fill="rgb(${s.color.join(',')})" opacity="${s.alpha}" fill-rule="${s.fillRule}"/>`).join('')+'</svg>';}
 function sample(p){const r=[];let a=p.slice(0,2);for(let i=2;i<p.length;i+=6){const b=p.slice(i,i+2),c=p.slice(i+2,i+4),d=p.slice(i+4,i+6);for(let j=0;j<8;j++){const t=j/8,u=1-t;r.push([0,1].map(k=>u*u*u*a[k]+3*u*u*t*b[k]+3*u*t*t*c[k]+t*t*t*d[k]));}a=d;}return r;}
 function geometry(s,clip){const rings=s.contours.map(sample);if(s.fillRule==='evenodd'){let g=[];for(const r of rings)g=clip.xor(g,[[r]]);return g;} // Normalize nonzero orientation through the rendered mask for scoring; most source paths are single-contour.
