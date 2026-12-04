@@ -1,0 +1,3 @@
+import {GIFEncoder,quantize,applyPalette} from '../vendor/gifenc.esm.js';
+let encoder,width,height,count;
+onmessage=({data:d})=>{try{if(d.type==='start'){encoder=GIFEncoder();width=d.width;height=d.height;count=0;postMessage({ready:true});}else if(d.type==='frame'){const palette=quantize(d.rgba,128),indexed=applyPalette(d.rgba,palette);encoder.writeFrame(indexed,width,height,{palette,delay:d.delay,repeat:0,first:count===0});count++;postMessage({ready:true});}else if(d.type==='finish'){encoder.finish();const bytes=encoder.bytes();postMessage({bytes},[bytes.buffer]);}}catch(e){postMessage({error:e.message});}};

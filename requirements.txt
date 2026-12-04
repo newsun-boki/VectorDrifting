@@ -1,0 +1,6 @@
+numpy==2.4.4
+scipy==1.17.1
+opencv-python-headless==4.11.0.86
+Pillow==10.4.0
+shapely==2.2.0
+svgpathtools==1.8.0
