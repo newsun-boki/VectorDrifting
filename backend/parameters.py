@@ -29,5 +29,5 @@ def source_parameters(svg):
      for p,q in zip(a,a[1:]):coords+=(p+(q-p)/3).tolist()+(p+2*(q-p)/3).tolist()+q.tolist()
      contours.append(coords)
   if contours:shapes.append({'id':f'source-{i}','contours':contours,'color':r['color'],'alpha':r['alpha'],'fillRule':r.get('rule','evenodd')})
- if sum(len(p) for s in shapes for p in s['contours'])>16000:raise ValueError('Too many control points. Simplify the source SVG first.')
+ if sum(len(p) for s in shapes for p in s['contours'])>24000:raise ValueError('Too many control points. Simplify the source SVG first.')
  return {'shapes':shapes,'sourceMarkup':markup,'sourceShapes':count}

@@ -3,6 +3,7 @@ import {pathD} from './physical-engine.js';
 import {shapeD,svgString} from './pixel-optimizer.js';
 import {MotionRecorder,exportGif} from './gif-export.js';
 import {simplifyResult,driftShapes} from './simplify.js';
+import {sanitizeSVG} from './svg-import.js';
 const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg';
 let source='',target='',sourceURL='',engine=null,playing=false,pending=false,requestVersion=0,controller=null,last=0,accumulator=0,analysisMs=0,runId='',frames=[],lastUI=0,prevPointer=null;
 const loading={source:false,target:false},inputVersion={source:0,target:0};
@@ -12,11 +13,6 @@ let pathNodes=new Map(),mergedNodes=new Map(),layer=null;
 function el(name,attrs={}){const node=document.createElementNS(NS,name);for(const[k,v]of Object.entries(attrs))node.setAttribute(k,v);return node;}
 function fail(message){$('error').hidden=false;$('error').textContent=message;}
 function clearError(){$('error').hidden=true;$('error').textContent='';}
-function sanitizeSVG(text){if(text.length>2_000_000)throw Error('SVG 超过 2 MB，请先简化。');if(/<!DOCTYPE|<!ENTITY/i.test(text))throw Error('请使用不包含 DTD 或实体声明的 SVG。');const doc=new DOMParser().parseFromString(text,'image/svg+xml');if(doc.querySelector('parsererror')||doc.documentElement.localName!=='svg')throw Error('不是有效的 SVG 文件。');
- const allowed=new Set(['svg','g','path','rect','ellipse','circle','line','polygon','polyline','title','desc','metadata','defs']);
- for(const n of doc.querySelectorAll('*')){if(!allowed.has(n.localName))throw Error(`暂不支持 ${n.localName}。请先将文字、渐变、裁切或滤镜展开为纯色路径。`);if(n.localName==='metadata'){n.remove();continue;}for(const a of [...n.attributes])if(/^on/i.test(a.name)||/href$/i.test(a.name)||/url\(|@import|expression\(/i.test(a.value))throw Error('请移除脚本、外部引用和复杂 SVG 效果。');}
- return new XMLSerializer().serializeToString(doc.documentElement);
-}
 function normalizedSVG(text){const root=new DOMParser().parseFromString(text,'image/svg+xml').documentElement;const vb=root.getAttribute('viewBox')||`0 0 ${parseFloat(root.getAttribute('width'))||512} ${parseFloat(root.getAttribute('height'))||512}`;root.setAttribute('viewBox',vb);root.setAttribute('width','480');root.setAttribute('height','480');root.setAttribute('x','16');root.setAttribute('y','16');root.setAttribute('preserveAspectRatio','xMidYMid meet');const outer=el('svg',{viewBox:'0 0 512 512'});outer.append(document.importNode(root,true));return outer;}
 async function normalizeImage(blob){if(blob.size>25_000_000)throw Error('图片超过 25 MB，请先缩小。');const bitmap=await createImageBitmap(blob);if(bitmap.width*bitmap.height>50_000_000){bitmap.close();throw Error('图片尺寸过大，请先缩小到 5000 万像素以内。');}
  const f=Math.min(480/bitmap.width,480/bitmap.height),w=Math.round(bitmap.width*f),h=Math.round(bitmap.height*f),small=document.createElement('canvas');small.width=w;small.height=h;const sx=small.getContext('2d',{willReadFrequently:true});sx.drawImage(bitmap,0,0,w,h);bitmap.close();const pixels=sx.getImageData(0,0,w,h).data;let transparent=false;for(let i=3;i<pixels.length;i+=4)if(pixels[i]<250){transparent=true;break;}

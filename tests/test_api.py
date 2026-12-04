@@ -20,4 +20,8 @@ class API(unittest.TestCase):
    with self.assertRaises(ValueError):parse_svg('<svg xmlns="http://www.w3.org/2000/svg">'+content+'</svg>')
  def test_rerun_has_no_result_cache(self):
   p=self.payload('ring','star');a=compute(p);b=compute(p);self.assertNotEqual(a['id'],b['id'])
+ def test_concentric_gradient_centroids_can_be_matched(self):
+  p=self.payload('ring','star');p['svg']='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient></defs><circle cx="50" cy="50" r="40" fill="url(#g)"/></svg>'
+  d=compute(p);leaves=d['scene']['leaves']
+  self.assertEqual(len(leaves),48);self.assertEqual(len({leaf['node'] for leaf in leaves}),48)
 if __name__=='__main__':unittest.main()

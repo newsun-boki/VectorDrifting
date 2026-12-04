@@ -6,19 +6,18 @@ from PIL import Image,ImageColor
 import cv2
 from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import min_weight_full_bipartite_matching
+from scipy.optimize import linear_sum_assignment
 from shapely.geometry import Polygon,LineString,box
 from shapely.ops import unary_union,polygonize
 from shapely.affinity import affine_transform
 from svgpathtools import parse_path
 from svgpathtools.parser import parse_transform
 from .vector_geometry import clean,polygons,multi,contour,align,roundarr,outline
+from .svg_input import validated_root,declarations,reference,STYLE
+from .svg_paint import gradient_bands,transformed
 NS='http://www.w3.org/2000/svg'
 ET.register_namespace('',NS)
 SHAPES={'path','rect','circle','ellipse','polygon','polyline','line'}
-STYLE={'fill','stroke','opacity','fill-opacity','stroke-opacity','stroke-width','stroke-linecap','stroke-linejoin','stroke-miterlimit','fill-rule','display','visibility','color'}
-ATTRS=STYLE|{'d','x','y','width','height','rx','ry','r','cx','cy','x1','x2','y1','y2','points','transform','viewBox','preserveAspectRatio','id','version','style','space'}
 def color(value):
  if value=='none':return None
  if re.search(r'url\(|var\(|currentcolor',value,re.I):raise ValueError('请先把渐变、引用颜色或 currentColor 展开为纯色。')
@@ -65,40 +64,15 @@ def filled_geometry(rings,rule):
  return clean(unary_union(kept))
 def parse_svg(text, raw=False):
  if len(text)>2_000_000:raise ValueError('SVG 超过 2 MB，请先简化路径。')
- if re.search(r'<!DOCTYPE|<!ENTITY',text,re.I):raise ValueError('不支持包含 DTD 或实体声明的 SVG。')
- root=ET.fromstring(text)
- if root.tag.split('}')[-1]!='svg':raise ValueError('请选择有效的 SVG 文件。')
+ root=validated_root(text)
  vb=[number(x) for x in re.split(r'[\s,]+',root.get('viewBox',f'0 0 {root.get("width",512)} {root.get("height",512)}').strip())]
  if len(vb)!=4 or vb[2]<=0 or vb[3]<=0:raise ValueError('SVG viewBox 无效。')
  scale=480/max(vb[2:]);M=np.array([[scale,0,(512-vb[2]*scale)/2-vb[0]*scale],[0,scale,(512-vb[3]*scale)/2-vb[1]*scale],[0,0,1.]])
  regions=[];shape_count=0;total_samples=0
- def visit(el,parent,style,alpha,depth=0):
-  nonlocal shape_count,total_samples
-  if depth>30:raise ValueError('SVG 分组层级过深。')
-  tag=el.tag.split('}')[-1]
-  if tag in {'title','desc','metadata'}:return
-  if tag=='defs':
-   if len(el):raise ValueError('请先将渐变、裁切、引用和其他 defs 效果展开为纯色路径。')
-   return
-  if tag not in SHAPES|{'g','svg'} or (tag=='svg' and depth):raise ValueError('暂不支持 '+tag+'；请先将文字、引用、裁切、滤镜等展开为路径。')
-  for key in el.attrib:
-   if key.split('}')[-1] not in ATTRS:raise ValueError('暂不支持 SVG 属性 '+key.split('}')[-1]+'。')
-  own={}
-  for item in el.get('style','').split(';'):
-   if ':' not in item:continue
-   k,v=map(str.strip,item.split(':',1))
-   if k=='enable-background':continue
-   if k not in STYLE:raise ValueError('暂不支持 SVG 样式 '+k+'。')
-   own[k]=v
-  st={**style,**{k:v for k,v in el.attrib.items() if k in STYLE and k!='opacity'},**own};a=alpha*opacity(own.get('opacity',el.get('opacity',1)))
-  if st.get('display')=='none' or st.get('visibility')=='hidden':return
-  mat=parent@parse_transform(el.get('transform',''),strict=True)
-  if tag in {'g','svg'}:
-   for child in el:visit(child,mat,st,a,depth+1)
-   return
-  shape_count+=1
-  if shape_count>200:raise ValueError('当前实时模式最多读取 200 个形状，请先简化 SVG。')
-  path=shape_path(el);rings=[];local=[];sv=np.linalg.norm(mat[:2,:2],ord=2)
+ definitions={el.get('id'):el for el in root.iter() if el.get('id')}
+ def sampled(path,mat):
+  nonlocal total_samples
+  rings=[];local=[];sv=np.linalg.norm(mat[:2,:2],ord=2)
   if len(path)>8000:raise ValueError('单条路径过于复杂，请先简化。')
   for sub in path.continuous_subpaths():
    pts=[]
@@ -110,11 +84,72 @@ def parse_svg(text, raw=False):
    if len(sub):pts.append([sub.end.real,sub.end.imag])
    if len(pts)<2:continue
    arr=np.array(pts);local.append((arr,sub.isclosed()));rings.append((np.c_[arr,np.ones(len(arr))]@mat.T)[:,:2])
-  fill=color(st.get('fill','#000000'));stroke=color(st.get('stroke','none'))
-  if fill and tag!='line':
-   geom=filled_geometry(rings,st.get('fill-rule','nonzero'));op=a*opacity(st.get('fill-opacity',1))*fill[3]/255
-   if geom.area>.1 and op>.001:regions.append({'geom':geom,'color':list(fill[:3]),'alpha':op,'sourceId':shape_count-1,'curve':path.d(),'matrix':mat.tolist(),'rule':st.get('fill-rule','nonzero')})
-  if stroke and number(st.get('stroke-width',1))>0:
+  return rings,local
+ def clipping(value,mat,bounds=None):
+  clip=definitions.get(reference(value))
+  if clip is None or clip.tag.split('}')[-1]!='clipPath':raise ValueError('找不到 SVG 裁剪路径。')
+  units=clip.get('clipPathUnits','userSpaceOnUse')
+  if units=='objectBoundingBox':
+   if bounds is None:raise ValueError('分组的 objectBoundingBox 裁剪请先展开为路径。')
+   x0,y0,x1,y1=bounds;mat=mat@np.array([[x1-x0,0,x0],[0,y1-y0,y0],[0,0,1.]])
+  elif units!='userSpaceOnUse':raise ValueError('无效的 clipPathUnits。')
+  def clip_visit(el,parent,rule='nonzero'):
+   tag=el.tag.split('}')[-1];st={**el.attrib,**declarations(el)}
+   if st.get('display')=='none' or st.get('visibility')=='hidden':return Polygon()
+   if st.get('clip-path','none')!='none':raise ValueError('嵌套裁剪请先展开为路径。')
+   m=parent@parse_transform(el.get('transform',''),strict=True);rule=st.get('clip-rule',rule)
+   if tag in {'clipPath','g'}:return clean(unary_union([clip_visit(c,m,rule) for c in el]))
+   if tag not in SHAPES:raise ValueError('裁剪仅支持路径和基本形状。')
+   return filled_geometry(sampled(shape_path(el),m)[0],rule)
+  return clip_visit(clip,mat)
+ def visit(el,parent,style,alpha,clip,depth=0):
+  nonlocal shape_count,total_samples
+  if depth>30:raise ValueError('SVG 分组层级过深。')
+  tag=el.tag.split('}')[-1]
+  if tag in {'title','desc','metadata','defs','clipPath','linearGradient','radialGradient','stop'}:return
+  if tag not in SHAPES|{'g','svg'} or (tag=='svg' and depth):raise ValueError('暂不支持 '+tag+'；请先将文字、引用、裁切、滤镜等展开为路径。')
+  own=declarations(el)
+  st={**style,**{k:v for k,v in el.attrib.items() if k in STYLE and k not in {'opacity','clip-path'}},**{k:v for k,v in own.items() if k not in {'opacity','clip-path'}}};a=alpha*opacity(own.get('opacity',el.get('opacity',1)))
+  if st.get('display')=='none' or st.get('visibility')=='hidden':return
+  mat=parent@parse_transform(el.get('transform',''),strict=True)
+  clip_value=own.get('clip-path',el.get('clip-path','none'))
+  if tag in {'g','svg'}:
+   if clip_value!='none':clip=clip.intersection(clipping(clip_value,mat))
+   for child in el:visit(child,mat,st,a,clip,depth+1)
+   return
+  shape_count+=1
+  if shape_count>200:raise ValueError('当前实时模式最多读取 200 个形状，请先简化 SVG。')
+  path=shape_path(el)
+  if not path:return
+  bx0,bx1,by0,by1=path.bbox();bounds=(bx0,by0,bx1,by1)
+  if clip_value!='none':clip=clip.intersection(clipping(clip_value,mat,bounds))
+  rings,local=sampled(path,mat)
+  def paint_region(geom,value,paint_alpha,curve=False):
+   original=geom;geom=clean(geom.intersection(clip))
+   if geom.area<=.1:return
+   if value.lower()=='currentcolor':value=st.get('color','#000000')
+   if re.match(r'url\(',value,re.I):
+    gradient=definitions.get(reference(value))
+    if gradient is None or gradient.tag.split('}')[-1] not in {'linearGradient','radialGradient'}:raise ValueError('找不到 SVG 渐变定义。')
+    paints=gradient_bands(geom,gradient,mat,bounds,vb)
+    # Adjacent opaque bands can expose antialias seams. Keep an opaque underpaint
+    # with the original silhouette; never do this for translucent gradient layers.
+    if paints and paint_alpha>=1 and all(float(rgba[3])>=255 for _,rgba in paints):
+     base={'geom':geom,'color':[float(v) for v in paints[-1][1][:3]],'alpha':1.,'sourceId':shape_count-1,'gradientBase':True}
+     if curve and clip.covers(original):base.update(curve=path.d(),matrix=mat.tolist(),rule=st.get('fill-rule','nonzero'))
+     regions.append(base)
+    curve=False
+   else:
+    rgba=color(value);paints=[] if rgba is None else [(geom,rgba)]
+   for part,rgba in paints:
+    op=paint_alpha*float(rgba[3])/255;part=clean(part)
+    if part.area<=.1 or op<=.001:continue
+    region={'geom':part,'color':[float(v) for v in rgba[:3]],'alpha':op,'sourceId':shape_count-1,'gradient':bool(re.match(r'url\(',value,re.I))}
+    if curve and clip.covers(original):region.update(curve=path.d(),matrix=mat.tolist(),rule=st.get('fill-rule','nonzero'))
+    regions.append(region)
+  fill=st.get('fill','#000000');stroke=st.get('stroke','none')
+  if fill!='none' and tag!='line':paint_region(filled_geometry(rings,st.get('fill-rule','nonzero')),fill,a*opacity(st.get('fill-opacity',1)),True)
+  if stroke!='none' and number(st.get('stroke-width',1))>0:
    if st.get('stroke-linejoin','miter') not in {'round','miter','bevel'}:raise ValueError('不支持此描边连接方式。')
    cap={'round':1,'butt':2,'square':3}.get(st.get('stroke-linecap','butt'),2);join={'round':1,'miter':2,'bevel':3}[st.get('stroke-linejoin','miter')]
    geoms=[]
@@ -122,22 +157,15 @@ def parse_svg(text, raw=False):
     if closed:pts=np.vstack([pts,pts[0]])
     geom=LineString(pts).buffer(number(st.get('stroke-width',1))/2,cap_style=cap,join_style=join,mitre_limit=number(st.get('stroke-miterlimit',4)))
     geoms.append(affine_transform(geom,[mat[0,0],mat[0,1],mat[1,0],mat[1,1],mat[0,2],mat[1,2]]))
-   geom=clean(unary_union(geoms));op=a*opacity(st.get('stroke-opacity',1))*stroke[3]/255
-   if geom.area>.1 and op>.001:regions.append({'geom':geom,'color':list(stroke[:3]),'alpha':op,'sourceId':shape_count-1})
+   paint_region(clean(unary_union(geoms)),stroke,a*opacity(st.get('stroke-opacity',1)))
  # Preserve exact supported SVG paths/attributes in the initial view; strip metadata and inert styles.
- safe=ET.fromstring(text)
- def scrub(el):
-  for child in list(el):
-   if child.tag.split('}')[-1] in {'title','desc','metadata','defs'}:el.remove(child)
-   else:scrub(child)
-  if 'style' in el.attrib:el.set('style',';'.join(x for x in el.get('style').split(';') if not x.strip().startswith('enable-background:')))
- scrub(safe)
- visit(safe,M,{'fill':'#000000','stroke':'none'},1)
+ safe=root
+ visit(safe,M,{'fill':'#000000','stroke':'none'},1,box(0,0,512,512))
  if not regions:raise ValueError('SVG 没有可见的填充或描边。')
  # Discard only geometry hidden under fully opaque later paths; source appearance remains layered.
  covered=Polygon();visible=[]
  for r in regions[::-1]:
-  geom=clean(r['geom'].difference(covered).intersection(box(0,0,512,512)))
+  geom=clean((r['geom'] if r.get('gradientBase') else r['geom'].difference(covered)).intersection(box(0,0,512,512)))
   for p in polygons(geom):
    if p.area>.8:visible.append({**r,'geom':p})
   if r['alpha']>.999:covered=clean(unary_union([covered,r['geom']]))
@@ -231,8 +259,10 @@ def prepare(payload,progress=lambda *a:None):
  for k in [12,24,48,96,N]:
   k=min(k,N);dd,ii=tree.query(sn,k=k);dd=np.asarray(dd).reshape(N,k);ii=np.asarray(ii).reshape(N,k)
   cost=dd**2+.22*((color_s[:,None,:]-color_t[ii])**2).sum(-1)+1e-6
-  mat=coo_matrix((cost.ravel(),(np.repeat(np.arange(N),k),ii.ravel())),shape=(N,N)).tocsr()
-  try:rows,cols=min_weight_full_bipartite_matching(mat);break
+  # Repeated centroids (e.g. concentric gradient bands) can stall sparse LAPJV.
+  # N is bounded to a few hundred: use the dense solver with the same KD candidates.
+  mat=np.full((N,N),np.inf);mat[np.arange(N)[:,None],ii]=cost
+  try:rows,cols=linear_sum_assignment(mat);break
   except ValueError:continue
  match_ms=(time.perf_counter()-ts)*1000;leaves=[]
  for row,col in zip(rows,cols):
