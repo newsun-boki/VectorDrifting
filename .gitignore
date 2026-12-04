@@ -6,3 +6,4 @@ __pycache__/
 .env*
 .qa/
 node_modules/
+.vercel
