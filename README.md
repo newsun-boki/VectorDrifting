@@ -4,7 +4,8 @@ A minimal SVG-to-image playground with independent inputs, two modes, and SVG/GI
 
 - **Drift** — extracts target contours and computes a fresh correspondence on Run; source paths split, move, reshape, and regroup in a browser physics simulation.
 - **Optimize** — a real pixel-loss solver in a browser Worker. Each candidate renders the current SVG against the target, then accepts improving point, color, and opacity updates. Current residuals drive path splitting and new detail. No fitted endpoint or replay is loaded. This portable solver uses coordinate search, **not DiffVG**; quality and speed differ from the original native DiffVG experiment.
-- Source and Target examples are independent. Both accept uploads; source requires SVG and target accepts PNG/JPEG/WebP.
+- Optimize has no default step limit and stops when normalized pixel error falls below 0.1% (loss < 0.001). Enter a positive whole-number step limit in Settings to cap a run; leave it empty for no cap. This is a pixel metric, not semantic accuracy. Some inputs may not reach the threshold; Pause and Reset remain available.
+- Source SVG and Target Image examples are independent. Both accept uploads; source requires SVG and target accepts PNG/JPEG/WebP.
 - Info contains run metrics and method details. Settings contains calculation and motion controls.
 - SVG exports current editable paths. GIF exports actual states from the current run at 384×384, with bounded temporal sampling for long runs. No precomputed animation is bundled.
 
